@@ -1,6 +1,6 @@
 import { useAuthStore } from '../store/authStore';
 import { startSession } from '../sync/docStore';
-import { api, isPlatformToken } from './client';
+import { api, INTERACTIVE_TIMEOUT_MS, isPlatformToken } from './client';
 
 interface LoginAnswer {
   token: string;
@@ -9,7 +9,7 @@ interface LoginAnswer {
 }
 
 export const askToken = (login: string, password: string) =>
-  api<LoginAnswer>('/auth/login', { method: 'POST', body: { email: login.trim(), password } });
+  api<LoginAnswer>('/auth/login', { method: 'POST', body: { email: login.trim(), password }, timeoutMs: INTERACTIVE_TIMEOUT_MS });
 
 /** Keeps the sign-in and loads the restaurant. The screens follow on their own: see `app/_layout.tsx`. */
 export async function openSession(token: string, remember: boolean, login: string) {

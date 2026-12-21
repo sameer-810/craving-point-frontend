@@ -28,19 +28,21 @@ interface Options {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   token?: string | null;
+  timeoutMs?: number;
 }
 
 const OFFLINE = 'Could not reach the server. Check the internet connection and try again.';
-/** The free server can need about a minute to wake up. */
+/** Allow background transfers time to finish on a slow connection. */
 const TIMEOUT_MS = 90_000;
+export const INTERACTIVE_TIMEOUT_MS = 20_000;
 
-export async function api<T = unknown>(path: string, { method = 'GET', body, token }: Options = {}): Promise<T> {
+export async function api<T = unknown>(path: string, { method = 'GET', body, token, timeoutMs = TIMEOUT_MS }: Options = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
   let res: Response;
   let data: Record<string, unknown>;
   try {
@@ -50,9 +52,13 @@ export async function api<T = unknown>(path: string, { method = 'GET', body, tok
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: abort.signal,
     });
-    data = await res.json().catch(() => ({}));
+    data = await res.json().catch((error) => {
+      if (abort.signal.aborted) throw error;
+      return {};
+    });
+    if (abort.signal.aborted) throw new Error('Request timed out');
   } catch {
-    throw new ApiError(OFFLINE, 0);
+    throw new ApiError(abort.signal.aborted ? 'The server is taking too long to respond. Please try again.' : OFFLINE, 0);
   } finally {
     clearTimeout(timer);
   }
@@ -75,11 +81,13 @@ export async function api<T = unknown>(path: string, { method = 'GET', body, tok
 }
 
 let lastWake = 0;
-/** The free server sleeps when nobody uses it. Called when the sign-in page opens, so it wakes while the user types. */
+/** Establish a connection while the user enters their sign-in details. */
 export function wakeServer() {
   if (Date.now() - lastWake < 60_000) return;
   lastWake = Date.now();
-  fetch(`${API_URL}/health`).catch(() => {});
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 10_000);
+  void fetch(`${API_URL}/health`, { signal: abort.signal }).catch(() => {}).finally(() => clearTimeout(timer));
 }
 
 interface Claims {

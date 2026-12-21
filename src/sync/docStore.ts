@@ -6,7 +6,7 @@ import { currentToken, useAuthStore } from '../store/authStore';
 import { showToast } from '../store/toastStore';
 import { isLegacySeedDish, planWebsiteMenu } from './convert';
 import { deleteLocal, readLocal, writeLocal } from './localDb';
-import { prepare, snapshot, uploadPhotos, withPhotoLinks } from './syncCore';
+import { prepare, reuseUnchangedItems, snapshot, uploadPhotos, withPhotoLinks } from './syncCore';
 import type { PosData, Profile, ServerDish, SyncBase } from './types';
 
 /* ------------------------------------------------------------------
@@ -83,6 +83,13 @@ const needsMenu = (data: PosData) => {
 /** Staff sign-ins never set up the menu: what they get may be empty only because they may not see it. */
 function fromServer(state: Partial<PosData>, isOwner: boolean) {
   const raw = clean(state);
+  const previous = get().data;
+  raw.menu = reuseUnchangedItems(previous.menu, raw.menu);
+  raw.orders = reuseUnchangedItems(previous.orders, raw.orders);
+  raw.expenses = reuseUnchangedItems(previous.expenses, raw.expenses);
+  if (raw.cashMovements && previous.cashMovements) {
+    raw.cashMovements = reuseUnchangedItems(previous.cashMovements, raw.cashMovements);
+  }
   const base = snapshot(raw, Number(state._rev) || 0);
   const startMenu = isOwner && needsMenu(raw);
   return { data: startMenu ? { ...raw, menu: planWebsiteMenu(raw.menu).menu } : raw, base, startMenu };
@@ -182,7 +189,12 @@ async function push(): Promise<boolean> {
 export function saveNow(): Promise<boolean> {
   clearTimeout(saveTimer);
   saveTimer = undefined;
-  chain = chain.then(push, push);
+  const started = session;
+  const send = () => {
+    if (session !== started) return false;
+    return get().pendingSync ? push() : true;
+  };
+  chain = chain.then(send, send);
   return chain;
 }
 
@@ -214,9 +226,12 @@ let loading: Promise<void> | undefined;
 
 /** Shows what is saved here, sends what is waiting, then takes the newest copy from the server. */
 export function load(): Promise<void> {
-  loading ??= run().finally(() => {
-    loading = undefined;
-  });
+  if (!loading) {
+    const work = run().finally(() => {
+      if (loading === work) loading = undefined;
+    });
+    loading = work;
+  }
   return loading;
 }
 
@@ -288,15 +303,20 @@ async function run() {
 
 function startPolling() {
   if (pollTimer) return;
+  let polling = false;
   pollTimer = setInterval(async () => {
     const token = currentToken();
     const s = get();
-    if (!token || !s.loaded || s.pendingSync || s.syncBlocked || !syncBase) return;
+    if (polling || loading || !token || !s.loaded || s.pendingSync || s.syncBlocked || !syncBase) return;
+    const started = session;
+    polling = true;
     try {
       const { rev } = await api<{ rev: number }>('/state/rev', { token });
-      if (syncBase && Number(rev) !== syncBase.rev && !get().pendingSync) await load();
+      if (session === started && syncBase && Number(rev) !== syncBase.rev && !get().pendingSync) await load();
     } catch (e) {
-      if (statusOf(e) === 401) set({ syncBlocked: { kind: 'auth', message: 'Your sign-in ended. Sign in again.' } });
+      if (session === started && statusOf(e) === 401) set({ syncBlocked: { kind: 'auth', message: 'Your sign-in ended. Sign in again.' } });
+    } finally {
+      polling = false;
     }
   }, POLL_MS);
 }
