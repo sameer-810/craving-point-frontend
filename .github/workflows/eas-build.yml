@@ -1,6 +1,8 @@
 name: Build and release Android APK
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       expo_account:
@@ -14,6 +16,7 @@ permissions:
 concurrency:
   group: android-apk-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
@@ -44,6 +47,7 @@ jobs:
         run: |
           npm run typecheck
           npm run lint
+          npm test
 
       - name: Link or create the Expo project
         env:
@@ -107,10 +111,14 @@ jobs:
           app_version="$(node -p "require('./app.json').expo.version")"
           tag="apk-v${app_version}-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           notes_file="$RUNNER_TEMP/release-notes.md"
-          printf 'Android APK built with Expo.\n\nEAS build: %s\n' "$EAS_BUILD_ID" > "$notes_file"
+          printf 'Android APK built with Expo.\n\nCommit: %s\nEAS build: %s\n' "$GITHUB_SHA" "$EAS_BUILD_ID" > "$notes_file"
+          main_sha="$(git ls-remote origin refs/heads/main | cut -f1)"
+          latest=false
+          if [[ "$GITHUB_SHA" == "$main_sha" ]]; then latest=true; fi
           gh release create "$tag" "$APK_PATH" \
             --target "$GITHUB_SHA" \
             --title "Craving Point POS v${app_version} APK" \
+            --latest="$latest" \
             --notes-file "$notes_file"
           release_url="$(gh release view "$tag" --json url --jq .url)"
           apk_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/$(basename "$APK_PATH")"
